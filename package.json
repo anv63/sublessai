@@ -1,0 +1,14 @@
+{
+  "name": "sublessai-monorepo",
+  "private": true,
+  "description": "SublessAI — landing page (web/) and the sublessai CLI (packages/cli/).",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "heroku-postbuild": "cd web && npm ci --include=dev && npm run build",
+    "start": "cd web && npx next start -p ${PORT:-3000}",
+    "dev": "cd web && npm run dev",
+    "test:cli": "cd packages/cli && npm ci && npm test"
+  }
+}

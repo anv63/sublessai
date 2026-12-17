@@ -8,7 +8,7 @@ import { Predictor } from "@/components/sections/predictor";
 import { ModuleRack } from "@/components/sections/module-rack";
 import { SetupDiff } from "@/components/sections/setup-diff";
 
-const GITHUB = "https://github.com/sublessai/sublessai";
+const GITHUB = "https://github.com/anv63/sublessai";
 const DOCS = "https://sublessai.tech/docs";
 
 function Nav() {
