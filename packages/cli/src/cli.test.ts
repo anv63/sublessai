@@ -114,6 +114,53 @@ test("e2e: guard fails open on garbage input and respects SUBLESSAI_DISABLE", ()
   assert.equal(run(["guard", "pre"], { ...env, SUBLESSAI_DISABLE: "1" }, payload("PreToolUse")).status, 0);
 });
 
+/* ───────── e2e: real Codex payload shape (plain-text tool_response, no exit code) ───────── */
+
+const codex = (event: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    session_id: "01a2850e-7bc0-7711-b1bd-e13c62a06777",
+    turn_id: "t1",
+    hook_event_name: event,
+    model: "gpt-6-astra",
+    tool_name: "Bash",
+    tool_use_id: "call_x",
+    tool_input: { command: "ls /this-folder-does-not-exist" },
+    ...extra,
+  });
+
+test("e2e: Codex plain-text failures trip the breaker on the 4th attempt", () => {
+  const { env } = sandbox();
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(run(["guard", "pre", "--client", "codex"], env, codex("PreToolUse")).status, 0, `attempt ${i}`);
+    run(["guard", "post", "--client", "codex"], env, codex("PostToolUse", { tool_response: "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted" }));
+  }
+  const r = run(["guard", "pre", "--client", "codex"], env, codex("PreToolUse"));
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /already failed 3/);
+});
+
+test("e2e: same call with identical (non-error) output 4× is blocked", () => {
+  const { env } = sandbox();
+  const ok = codex("PostToolUse", { tool_input: { command: "git status" }, tool_response: "On branch main\nnothing to commit" });
+  const pre = codex("PreToolUse", { tool_input: { command: "git status" } });
+  for (let i = 0; i < 4; i++) {
+    assert.equal(run(["guard", "pre", "--client", "codex"], env, pre).status, 0);
+    run(["guard", "post", "--client", "codex"], env, ok);
+  }
+  const r = run(["guard", "pre", "--client", "codex"], env, pre);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /identical result 4/);
+});
+
+test("isFailure: Codex text outputs", () => {
+  assert.equal(isFailure({ tool_response: "ls: cannot access '/x': No such file or directory" }), true);
+  assert.equal(isFailure({ tool_response: "Exit code: 1\nWall time: 0.1s" }), true);
+  assert.equal(isFailure({ tool_response: "  3 failing\n" }), true);
+  assert.equal(isFailure({ tool_response: "Exit code: 0\nhello" }), false);
+  assert.equal(isFailure({ tool_response: "src/index.ts\nsrc/app.ts" }), false);
+  assert.equal(isFailure({ tool_response: { exit_code: 0, stderr: "warning: Permission denied (ignored)" } }), false, "structured exit 0 wins");
+});
+
 /* ───────── e2e: init / remove ───────── */
 
 test("e2e: init --claude merges hooks without clobbering existing settings; remove restores", () => {

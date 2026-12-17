@@ -6,7 +6,7 @@ import { predict, fmtPct, fmtTokens, fmtUsd, type Asset, type Scope } from "./pr
 import { healJson } from "./heal.js";
 import { paths } from "./paths.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 
 /* ───────── tiny arg parser ───────── */
 function parse(argv: string[]) {
@@ -17,7 +17,7 @@ function parse(argv: string[]) {
     if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split("=", 2);
       if (v !== undefined) flags[k] = v;
-      else if (argv[i + 1] && !argv[i + 1].startsWith("-") && ["scope", "plans", "client", "fail-limit", "repeat-limit", "window"].includes(k))
+      else if (argv[i + 1] && !argv[i + 1].startsWith("-") && ["scope", "plans", "client", "fail-limit", "repeat-limit", "same-outcome-limit", "window", "debug"].includes(k))
         flags[k] = argv[++i];
       else flags[k] = true;
     } else if (a === "-h") flags.help = true;
@@ -59,7 +59,7 @@ ${bold("Usage")}
       plans: claude-pro, claude-max, chatgpt-plus, api, local
   sublessai heal [file.json]
       Repair malformed JSON from a file or stdin; prints valid JSON to stdout.
-  sublessai config [--fail-limit N] [--repeat-limit N] [--window N]
+  sublessai config [--fail-limit N] [--repeat-limit N] [--same-outcome-limit N] [--window N] [--debug on|off]
       Tune the breaker. No flags prints the current config.
   sublessai guard <pre|post|fail> --client <claude|codex>
       Hook entry point (called by Claude Code / Codex, reads JSON on stdin).
@@ -120,7 +120,7 @@ function cmdInit(flags: Record<string, string | true>) {
   }
   const cfg = readConfig();
   console.log(
-    `\n${bold("Guard armed.")} Blocks a tool call after ${cfg.failLimit} identical failures, or ${cfg.repeatLimit} identical repeats.` +
+    `\n${bold("Guard armed.")} Blocks a tool call after ${cfg.failLimit} identical failures, ${cfg.sameOutcomeLimit} identical results, or ${cfg.repeatLimit} identical repeats.` +
       `\n${dim("0 API keys · 0 network calls · state in " + paths.home())}` +
       `\n${dim("Undo anytime: npx sublessai remove")}`,
   );
@@ -150,7 +150,7 @@ function cmdStatus() {
     console.log(`  ${client.padEnd(7)} ${g ? green("armed (user)") : dim("not installed")}${p ? green(" · armed (project)") : ""}`);
   }
   const cfg = readConfig();
-  console.log(dim(`  config  failLimit=${cfg.failLimit} repeatLimit=${cfg.repeatLimit} window=${cfg.window}`));
+  console.log(dim(`  config  failLimit=${cfg.failLimit} sameOutcomeLimit=${cfg.sameOutcomeLimit} repeatLimit=${cfg.repeatLimit} window=${cfg.window} debug=${cfg.debug}`));
   try {
     const lines = readFileSync(paths.log(), "utf8").trim().split("\n").filter(Boolean);
     const blocks = lines.map((l) => JSON.parse(l) as { type: string; ts: string; tool: string; client: string }).filter((e) => e.type === "block");
@@ -236,12 +236,18 @@ function cmdHeal(pos: string[]) {
 
 function cmdConfig(flags: Record<string, string | true>) {
   const cfg: GuardConfig = { ...readConfig() };
-  const map: [string, keyof GuardConfig][] = [
+  const map: [string, "failLimit" | "repeatLimit" | "sameOutcomeLimit" | "window"][] = [
     ["fail-limit", "failLimit"],
     ["repeat-limit", "repeatLimit"],
+    ["same-outcome-limit", "sameOutcomeLimit"],
     ["window", "window"],
   ];
   let changed = false;
+  if (flags.debug !== undefined) {
+    cfg.debug = flags.debug === true || flags.debug === "on" || flags.debug === "true";
+    changed = true;
+    if (cfg.debug) console.log(amber(`debug on: last raw hook payloads are written to ${paths.home()}/debug/ (local only)`));
+  }
   for (const [flag, key] of map) {
     if (flags[flag] !== undefined) {
       const n = Number(flags[flag]);

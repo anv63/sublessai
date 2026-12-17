@@ -1,6 +1,6 @@
 {
   "name": "sublessai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first AI quota guard: circuit-breaks runaway Claude Code / Codex CLI agent loops via native hooks, predicts quota burn, heals malformed JSON. No API key, no cloud.",
   "type": "module",
   "bin": {
