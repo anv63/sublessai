@@ -251,3 +251,97 @@ test("e2e: predict CLI", () => {
   assert.match(r.stdout, /#1 model/);
   assert.match(r.stdout, /Claude/);
 });
+
+/* ───────── Lifetime Pro: activation, semantic loop guard, ledger, cache ───────── */
+
+test("e2e: Pro license activation unlocks semantic loop guard, ledger, and cache --rewrite", async () => {
+  const { createServer } = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+
+  const srv = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", Connection: "close" });
+    if (req.url === "/api/activate") {
+      res.end(
+        JSON.stringify({
+          ok: true,
+          tier: "pro",
+          keyMask: "SBL1••••9999",
+          instanceId: "ins_test_1",
+          instanceName: "test-box",
+          activations: 1,
+          activationLimit: 3,
+          activatedAt: "2026-12-18T00:00:00Z",
+        }),
+      );
+      return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const port = (srv.address() as { port: number }).port;
+
+  try {
+    const { env: baseEnv } = sandbox();
+    const env = { ...baseEnv, SUBLESSAI_LICENSE_URL: `http://127.0.0.1:${port}` };
+
+    // Before activation, ledger requires Pro
+    assert.equal(run(["ledger"], env).status, 1);
+
+    // Activate Pro (async so in-process mock server can respond)
+    const act = await execFileAsync(process.execPath, [CLI, "activate", "SBL1-TEST-KEY-9999", "--name", "test-box"], { env });
+    assert.match(act.stdout, /Lifetime Pro activated/);
+
+    // Semantic loop guard: 4 varied failing edits on the exact same file trip on the 5th attempt
+    for (let i = 1; i <= 4; i++) {
+      const editPayload = (ev: string) =>
+        JSON.stringify({
+          session_id: "sem1",
+          hook_event_name: ev,
+          tool_name: "Edit",
+          tool_input: { file_path: "src/auth.ts", old_string: `v${i}`, new_string: `v${i + 1}` },
+          error: ev === "PostToolUseFailure" ? "Typecheck failed" : undefined,
+        });
+      assert.equal(run(["guard", "pre", "--client", "claude"], env, editPayload("PreToolUse")).status, 0);
+      assert.equal(run(["guard", "fail", "--client", "claude"], env, editPayload("PostToolUseFailure")).status, 0);
+    }
+    const fifth = run(
+      ["guard", "pre", "--client", "claude"],
+      env,
+      JSON.stringify({
+        session_id: "sem1",
+        hook_event_name: "PreToolUse",
+        tool_name: "Edit",
+        tool_input: { file_path: "src/auth.ts", old_string: "v99", new_string: "v100" },
+      }),
+    );
+    assert.equal(fifth.status, 2);
+    assert.match(fifth.stderr, /Semantic loop breaker tripped/);
+
+    // Ledger now succeeds and reports recorded Claude calls
+    const led = run(["ledger"], env);
+    assert.equal(led.status, 0, led.stderr);
+    assert.match(led.stdout, /Claude Pro/);
+
+    // Cache --rewrite moves static block ahead of dynamic timestamp block
+    const msgs = JSON.stringify({
+      messages: [
+        { role: "system", content: "Current time: 2026-12-18T00:00:00Z" },
+        { role: "system", content: "You are a strict TypeScript refactoring engine. ".repeat(40) },
+      ],
+    });
+    const rew = run(["cache", "--rewrite"], env, msgs);
+    assert.equal(rew.status, 0, rew.stderr);
+    const parsed = JSON.parse(rew.stdout) as { messages: Array<{ content: string }> };
+    assert.match(parsed.messages[0].content, /strict TypeScript/);
+    assert.match(parsed.messages[1].content, /Current time:/);
+
+    // Deactivate frees slot
+    await execFileAsync(process.execPath, [CLI, "deactivate"], { env });
+    assert.equal(run(["ledger"], env).status, 1);
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
+});

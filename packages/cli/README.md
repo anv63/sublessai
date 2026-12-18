@@ -25,7 +25,11 @@ When the agent repeats an **identical call that already failed 3×**, or makes t
 | `sublessai status` | Where it's armed + recent blocks |
 | `sublessai predict "<task>" --scope small\|medium\|large --plans claude-pro,chatgpt-plus` | Best model you own + 5-hour / weekly burn range |
 | `sublessai heal [file]` | Repair malformed LLM JSON (stdin or file) |
+| `sublessai cache [messages.json] [--rewrite]` | Lint prompt blocks for cache-busting prefixes (`--rewrite` in Pro) |
+| `sublessai proxy [--port 7337] [--heal]` | Local `127.0.0.1` proxy (`/anthropic` & `/openai`) for raw API scripts |
 | `sublessai config --fail-limit 3 --repeat-limit 8 --window 30` | Tune the breaker |
+| `sublessai activate <KEY>` / `deactivate` | Activate or transfer SublessAI Lifetime Pro (\$29 once at https://sublessai.tech/buy) |
+| `sublessai ledger [--plan claude-pro\|claude-max]` | Pro: rolling 5-hour & 7-day multi-plan quota ledger |
 
 `SUBLESSAI_DISABLE=1` bypasses the guard. `SUBLESSAI_HOME` relocates state.
 

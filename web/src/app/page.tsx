@@ -9,7 +9,7 @@ import { ModuleRack } from "@/components/sections/module-rack";
 import { SetupDiff } from "@/components/sections/setup-diff";
 
 const GITHUB = "https://github.com/anv63/sublessai";
-const DOCS = "https://sublessai.tech/docs";
+const DOCS = "/docs";
 
 function Nav() {
   return (
@@ -36,6 +36,7 @@ function Nav() {
             ["Modules", "#modules"],
             ["Setup", "#setup"],
             ["Pricing", "#pricing"],
+            ["Docs", DOCS],
           ].map(([l, h]) => (
             <a key={h} href={h} className="px-3 py-2 font-mono text-[12px] text-ink-dim transition-colors hover:text-ink">
               {l}
@@ -232,7 +233,7 @@ function Pricing() {
           </div>
           <p className="text-sm text-ink-dim">Everything in Core, plus semantic loop detection, multi-plan ledger, weekly forecasting and cache auto-rewrite.</p>
           <a
-            href="https://sublessai.tech/buy"
+            href="/buy"
             className="mt-auto inline-flex min-h-11 items-center justify-center gap-2 border border-ink bg-ink font-mono text-[13px] text-obsidian transition-colors hover:bg-transparent hover:text-ink"
           >
             Buy Lifetime Pro — $29 <ArrowUpRight aria-hidden="true" className="size-4" />
@@ -377,7 +378,9 @@ function Footer() {
             ["GitHub", GITHUB],
             ["Docs", DOCS],
             ["Changelog", `${GITHUB}/releases`],
-            ["Privacy: nothing leaves your machine", "#setup"],
+            ["Terms & Refunds", "/terms"],
+            ["Privacy", "/privacy"],
+            ["support@sublessai.tech", "mailto:support@sublessai.tech"],
           ].map(([l, h]) => (
             <a key={l} href={h} className="font-mono text-[12px] text-ink-dim transition-colors hover:text-ink">
               {l}

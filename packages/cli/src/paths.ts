@@ -7,6 +7,8 @@ export const paths = {
   state: () => join(paths.home(), "state"),
   bin: () => join(paths.home(), "bin"),
   log: () => join(paths.home(), "events.jsonl"),
+  usageLedger: () => join(paths.home(), "ledger.jsonl"),
+  license: () => join(paths.home(), "license.json"),
   config: () => join(paths.home(), "config.json"),
   claudeDir: () => process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
   claudeSettings: (project = false) =>

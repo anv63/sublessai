@@ -12,6 +12,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { paths } from "./paths.js";
+import { isPro } from "./license.js";
+import { recordUsage } from "./ledger.js";
 
 export type GuardConfig = {
   /** identical call that already failed this many times is blocked */
@@ -20,15 +22,35 @@ export type GuardConfig = {
   repeatLimit: number;
   /** same call producing the identical output this many times is blocked (client-agnostic loop signal) */
   sameOutcomeLimit: number;
+  /** Pro: near-duplicate failing calls on the same target file/command before semantic trip */
+  semanticFailLimit: number;
+  /** Pro: response byte threshold considered a context-bloat dump */
+  bloatBytes: number;
   /** number of recent events considered */
   window: number;
   /** capture the last raw hook payload per client/phase to ~/.sublessai/debug/ */
   debug: boolean;
 };
 
-export const DEFAULT_CONFIG: GuardConfig = { failLimit: 3, repeatLimit: 8, sameOutcomeLimit: 4, window: 30, debug: false };
+export const DEFAULT_CONFIG: GuardConfig = {
+  failLimit: 3,
+  repeatLimit: 8,
+  sameOutcomeLimit: 4,
+  semanticFailLimit: 4,
+  bloatBytes: 120_000,
+  window: 30,
+  debug: false,
+};
 
-export type LedgerEvent = { sig: string; tool: string; kind: "call" | "ok" | "fail" | "block"; ts: number; out?: string };
+export type LedgerEvent = {
+  sig: string;
+  sem?: string;
+  tool: string;
+  kind: "call" | "ok" | "fail" | "block";
+  ts: number;
+  out?: string;
+  bytes?: number;
+};
 export type Ledger = { events: LedgerEvent[] };
 
 export type HookPayload = {
@@ -60,6 +82,31 @@ export function signature(tool: string, input: unknown): string {
   return createHash("sha1").update(`${tool}\u0000${stable(input)}`).digest("hex").slice(0, 8);
 }
 
+/** Near-duplicate fingerprint (Pro): normalizes patch bodies, line numbers, quotes, and volatile flags. */
+export function semanticSignature(tool: string, input: unknown): string {
+  let basis = tool.toLowerCase();
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    const o = input as Record<string, unknown>;
+    const fileTarget = o.file_path ?? o.path ?? o.filePath ?? o.target_file;
+    if (typeof fileTarget === "string") {
+      basis += `\u0000file:${fileTarget.trim()}`;
+    } else if (typeof o.command === "string") {
+      const normCmd = o.command
+        .replace(/["']/g, "")
+        .replace(/\/tmp\/[^\s]+/g, "/tmp/_")
+        .replace(/\b\d+\b/g, "#")
+        .replace(/\s+/g, " ")
+        .trim();
+      basis += `\u0000cmd:${normCmd}`;
+    } else {
+      basis += `\u0000${stable(input).replace(/\b\d+\b/g, "#")}`;
+    }
+  } else {
+    basis += `\u0000${String(input ?? "")}`;
+  }
+  return createHash("sha1").update(basis).digest("hex").slice(0, 8);
+}
+
 /* Text signals of a failed command. Codex sends tool_response as plain text
    with no exit code, so structured fields alone are not enough. */
 const FAIL_TEXT: RegExp[] = [
@@ -86,7 +133,10 @@ function responseText(r: unknown): string {
   for (const k of ["stderr", "output", "stdout", "content", "text", "result", "message", "error"]) {
     const v = o[k];
     if (typeof v === "string") parts.push(v);
-    else if (Array.isArray(v)) for (const x of v) if (x && typeof x === "object" && typeof (x as { text?: unknown }).text === "string") parts.push((x as { text: string }).text);
+    else if (Array.isArray(v))
+      for (const x of v)
+        if (x && typeof x === "object" && typeof (x as { text?: unknown }).text === "string")
+          parts.push((x as { text: string }).text);
   }
   return parts.join("\n");
 }
@@ -116,7 +166,13 @@ export function outcomeHash(r: unknown): string {
 
 /* ───────── pure decision logic (unit-tested) ───────── */
 
-export function decide(ledger: Ledger, sig: string, tool: string, cfg: GuardConfig): Decision {
+export function decide(
+  ledger: Ledger,
+  sig: string,
+  tool: string,
+  cfg: GuardConfig,
+  opts: { pro?: boolean; sem?: string } = {},
+): Decision {
   const recent = ledger.events.slice(-cfg.window);
   const same = recent.filter((e) => e.sig === sig);
   const fails = same.filter((e) => e.kind === "fail").length;
@@ -150,6 +206,30 @@ export function decide(ledger: Ledger, sig: string, tool: string, cfg: GuardConf
         `with no change in input. You appear to be looping. Summarize what you have learned and take a different action.`,
     };
   }
+
+  if (opts.pro && opts.sem) {
+    const semMatches = recent.filter((e) => e.sem === opts.sem);
+    const semFails = semMatches.filter((e) => e.kind === "fail").length;
+    if (semFails >= cfg.semanticFailLimit) {
+      return {
+        block: true,
+        reason:
+          `[sublessai pro] Semantic loop breaker tripped: ${semFails} near-identical ${tool} calls on the same target have failed ` +
+          `(sem ${opts.sem}). Tweaking minor arguments is thrashing your 5-hour quota. Step back, inspect dependencies or types, ` +
+          `and formulate a fundamentally different fix.`,
+      };
+    }
+    const bloatHits = semMatches.filter((e) => (e.bytes ?? 0) >= cfg.bloatBytes).length;
+    if (bloatHits >= 2) {
+      return {
+        block: true,
+        reason:
+          `[sublessai pro] Context-bloat guard tripped: ${tool} on this target already dumped >${Math.round(cfg.bloatBytes / 1024)}KB ` +
+          `${bloatHits}× in this session. Narrow the output with grep, head/tail, or specific line ranges before running again.`,
+      };
+    }
+  }
+
   return { block: false };
 }
 
@@ -220,27 +300,48 @@ export function runGuard(phase: string, raw: string, client = "unknown"): GuardR
   const tool = p.tool_name ?? "unknown";
   const session = p.session_id ?? p.sessionId ?? "default";
   const sig = signature(tool, p.tool_input ?? null);
+  const sem = semanticSignature(tool, p.tool_input ?? null);
+  const pro = isPro();
   const ledger = readLedger(session);
   const cfg = readConfig();
   const now = Date.now();
   if (cfg.debug) captureDebug(client, phase, raw);
 
   if (phase === "pre") {
-    const d = decide(ledger, sig, tool, cfg);
+    const d = decide(ledger, sig, tool, cfg, { pro, sem });
     if (d.block) {
-      ledger.events.push({ sig, tool, kind: "block", ts: now });
+      ledger.events.push({ sig, sem, tool, kind: "block", ts: now });
       writeLedger(session, ledger);
-      logEvent({ type: "block", client, session, tool, sig, cwd: p.cwd });
+      logEvent({ type: "block", client, session, tool, sig, sem, pro, cwd: p.cwd });
       return { exitCode: 2, stderr: d.reason };
     }
-    ledger.events.push({ sig, tool, kind: "call", ts: now });
+    ledger.events.push({ sig, sem, tool, kind: "call", ts: now });
     writeLedger(session, ledger);
     return { exitCode: 0, stderr: "" };
   }
 
   // post / fail
   const failed = phase === "fail" || isFailure(p);
-  ledger.events.push({ sig, tool, kind: failed ? "fail" : "ok", ts: now, out: outcomeHash(p.tool_response ?? p.error ?? null) });
+  const inStr = stable(p.tool_input ?? "");
+  const outStr = responseText(p.tool_response ?? p.error ?? "");
+  const outBytes = Buffer.byteLength(outStr, "utf8");
+  ledger.events.push({
+    sig,
+    sem,
+    tool,
+    kind: failed ? "fail" : "ok",
+    ts: now,
+    out: outcomeHash(p.tool_response ?? p.error ?? null),
+    bytes: outBytes,
+  });
   writeLedger(session, ledger);
+  recordUsage({
+    ts: now,
+    client,
+    session,
+    tool,
+    inTok: Math.max(1, Math.round(Buffer.byteLength(inStr, "utf8") / 4)),
+    outTok: Math.max(1, Math.round(outBytes / 4)),
+  });
   return { exitCode: 0, stderr: "" };
 }
